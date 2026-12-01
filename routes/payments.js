@@ -91,12 +91,14 @@ router.get('/',async(req,res)=>{
   const params=[];
   if(site){sql+=` AND s.code=?`;params.push(site);}
   if(cluster){sql+=` AND c.cluster_id=?`;params.push(Number(cluster));}
-  // v2.1 fix — filter bulan dan tahun sebelumnya hanya berlaku bila KEDUANYA diisi. Field Tahun
-  // kosong secara default, jadi memilih "November" saja (tanpa mengisi Tahun) membuat filter
-  // ini tidak diterapkan sama sekali -> bulan lain (mis. Desember) ikut tampil. Sekarang bulan
-  // dan tahun difilter independen: pilih bulan saja tetap menyaring lintas tahun.
-  if(month){sql+=` AND MONTH(p.paid_at)=?`;params.push(month);}
-  if(year){sql+=` AND YEAR(p.paid_at)=?`;params.push(year);}
+  // v2.1 fix (lanjutan) — filter PERIODE semula memakai MONTH/YEAR(p.paid_at) = tanggal pembayaran
+  // dicatat, padahal kolom "TAGIHAN" yang terlihat di tabel menampilkan periode FAKTUR
+  // (i.period_month/i.period_year). Tagihan periode Desember yang dibayar di bulan November
+  // (bayar di muka) lolos filter "November" tapi kolomnya tetap menampilkan "Desember" -> terlihat
+  // seperti filter tidak bekerja. Disamakan: filter sekarang memakai periode faktur, bukan tanggal
+  // bayar, supaya sesuai dengan apa yang ditampilkan di kolom TAGIHAN.
+  if(month){sql+=` AND i.period_month=?`;params.push(month);}
+  if(year){sql+=` AND i.period_year=?`;params.push(year);}
   if(approval){sql+=` AND p.status=?`;params.push(approval);}
   if(method){sql+=` AND p.method=?`;params.push(method);}
   if(cashRecipient){sql+=` AND p.method='cash' AND COALESCE(p.collector_user_id,p.received_by)=?`;params.push(cashRecipient);}
@@ -110,8 +112,8 @@ router.get('/',async(req,res)=>{
   const payments=pageResult.rows||[];res.locals.pagination=pageResult.pagination||null;
   const countWhere=[];const countParams=[];
   if(site){countWhere.push('s.code=?');countParams.push(site);}if(cluster){countWhere.push('c.cluster_id=?');countParams.push(Number(cluster));}
-  if(month){countWhere.push('MONTH(p.paid_at)=?');countParams.push(month);}
-  if(year){countWhere.push('YEAR(p.paid_at)=?');countParams.push(year);}
+  if(month){countWhere.push('i.period_month=?');countParams.push(month);}
+  if(year){countWhere.push('i.period_year=?');countParams.push(year);}
   const countSql=countWhere.length?` AND ${countWhere.join(' AND ')}`:'';
   const methodRows=await safe('ringkasan metode pembayaran',[],async()=>{const [rows]=await db.execute(`SELECT p.method,COUNT(*) total,SUM(p.status='pending') pending FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN customers c ON c.id=i.customer_id JOIN sites s ON s.id=c.site_id WHERE 1=1${countSql} GROUP BY p.method`,countParams);return rows;});
   const methodCounts={cash:{total:0,pending:0},transfer:{total:0,pending:0},qris:{total:0,pending:0}};
