@@ -93,7 +93,7 @@
                   <% if(isAdmin && (Number(i.paid_amount)>0 || ['paid','partial'].includes(i.status))){ %><form method="post" action="/invoices/<%= i.id %>/reset-unpaid" onsubmit="return confirm('Koreksi tagihan menjadi BELUM LUNAS? Semua pembayaran aktif untuk faktur ini akan dibatalkan dan pendapatan kas terkait otomatis dikurangi. Nominal tagihan tidak berubah.')"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="return_to" value="/invoices?<%= periodQueryString %>"><button class="ink-action-item compact warning" type="submit"><i class="bi bi-arrow-counterclockwise"></i><span><b>Jadikan Belum Lunas</b><small>Koreksi pembayaran & pendapatan otomatis</small></span></button></form><% } %>
                   <a class="ink-action-item compact" href="/invoices/<%= i.id %>/pdf" target="_blank"><i class="bi bi-file-earmark-pdf"></i><span><b>Lihat Faktur PDF</b><small>Buka di tab baru</small></span></a>
                   <a class="ink-action-item compact" href="/invoices/<%= i.id %>/pdf?download=1"><i class="bi bi-download"></i><span><b>Unduh PDF</b><small>Simpan faktur</small></span></a>
-                  <a class="ink-action-item compact" href="/payments?q=<%= encodeURIComponent(i.invoice_number) %>"><i class="bi bi-clock-history"></i><span><b>Riwayat Pembayaran</b><small>Lihat transaksi</small></span></a>
+                  <button type="button" class="ink-action-item compact" data-action-close data-bs-toggle="modal" data-bs-target="#paymentHistoryModal" data-history-invoice-id="<%= i.id %>"><i class="bi bi-clock-history"></i><span><b>Riwayat Pembayaran</b><small>Semua transaksi pelanggan ini</small></span></button>
                   <% if(wa){ %><a class="ink-action-item compact success" target="_blank" rel="noopener" href="https://wa.me/<%= wa %>?text=<%= encodeURIComponent(reminder) %>" data-wa-send data-wa-phone="<%= wa %>" data-wa-message="<%= encodeURIComponent(reminder) %>" data-wa-customer-id="<%= i.customer_id %>" data-wa-invoice-id="<%= i.id %>"><i class="bi bi-whatsapp"></i><span><b>Kirim Pengingat</b><small>WhatsApp pelanggan (via Gateway bila terhubung)</small></span></a><% } %>
                   <% if(isAdmin && Number(i.active_payment_count||0)===0 && Number(i.payment_count||0)>0 && i.status!=='cancelled'){ %><div class="ink-action-separator"></div><form method="post" action="/invoices/<%= i.id %>/cancel" onsubmit="return confirm('Batalkan tagihan <%= i.invoice_number %>? Tagihan akan dihapus dari outstanding, tetapi histori transaksi tetap disimpan untuk audit.')"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="return_to" value="/invoices?<%= periodQueryString %>"><button class="ink-action-item compact danger" type="submit"><i class="bi bi-x-octagon"></i><span><b>Hapus / Batalkan Tagihan</b><small>Histori pembayaran tetap aman</small></span></button></form><% } %>
                   <% if(isAdmin && Number(i.payment_count||0)===0 && Number(i.paid_amount)===0){ %><div class="ink-action-separator"></div><form method="post" action="/invoices/<%= i.id %>/delete" onsubmit="return confirm('Hapus permanen tagihan <%= i.invoice_number %>? Tagihan ini belum pernah memiliki transaksi pembayaran.')"><input type="hidden" name="_csrf" value="<%= csrfToken %>"><input type="hidden" name="return_to" value="/invoices?<%= periodQueryString %>"><button class="ink-action-item compact danger" type="submit"><i class="bi bi-trash3"></i><span><b>Hapus Tagihan</b><small>Hanya jika belum pernah ada pembayaran</small></span></button></form><% } %>
@@ -222,6 +222,30 @@
   </div>
 </div>
 
+<style>
+.payment-history-list{display:flex;flex-direction:column;gap:10px;max-height:60vh;overflow-y:auto}
+.payment-history-row{display:flex;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--line,#2a2d33);border-radius:10px}
+.payment-history-row-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.payment-history-row-end{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto;text-align:right}
+.payment-history-reason{color:var(--go-neg-text,#c9342f)!important}
+</style>
+
+<!-- v2.1 — Riwayat Pembayaran Pelanggan: tampilan ringkas seluruh transaksi pelanggan (lintas semua
+     fakturnya), diisi via fetch ke /invoices/:id/payment-history. Menggantikan tombol lama yang
+     melempar ke halaman Approval & Transaksi penuh hanya untuk satu nomor faktur. -->
+<div class="modal fade" id="paymentHistoryModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-lg">
+    <div class="modal-content">
+      <div class="modal-header"><div><div class="module-kicker">RIWAYAT PEMBAYARAN</div><h5 class="modal-title" id="paymentHistoryCustomer">-</h5><small class="text-secondary" id="paymentHistorySubtitle">-</small></div><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body" id="paymentHistoryBody">
+        <div class="secure-file-note" id="paymentHistoryLoading"><i class="bi bi-hourglass-split"></i><span>Memuat riwayat pembayaran...</span></div>
+        <div id="paymentHistoryList" class="payment-history-list" hidden></div>
+      </div>
+      <div class="modal-footer"><button type="button" class="btn-tech" data-bs-dismiss="modal">Tutup</button></div>
+    </div>
+  </div>
+</div>
+
 <% if(isAdmin){ %><%- include('../payments/_payment-modal',{openInvoices,staff,banks,preselectedInvoiceId:null,returnTo:'/invoices?'+periodQueryString,autoOpenPaymentModal:false}) %><% } %>
 
 <script>
@@ -264,6 +288,55 @@
   editModal?.addEventListener('show.bs.modal',event=>{const b=event.relatedTarget;if(!b)return;document.getElementById('invoiceEditForm').action=`/invoices/${b.dataset.invoiceEditId}/update-meta`;document.getElementById('invoiceEditIdentity').textContent=`${b.dataset.invoiceEditNumber} · ${b.dataset.invoiceEditCustomer}`;document.getElementById('invoiceEditDate').value=b.dataset.invoiceEditDate||'';document.getElementById('invoiceEditDue').value=b.dataset.invoiceEditDue||'';document.getElementById('invoiceEditProrata').value=b.dataset.invoiceEditProrata||'0';});
   const discountModal=document.getElementById('invoiceDiscountModal');
   discountModal?.addEventListener('show.bs.modal',event=>{const b=event.relatedTarget;if(!b)return;document.getElementById('invoiceDiscountForm').action=`/invoices/${b.dataset.discountInvoiceId}/discount`;document.getElementById('invoiceDiscountIdentity').textContent=`${b.dataset.discountInvoiceNumber} · ${b.dataset.discountCustomer}`;document.getElementById('invoiceDiscountSubtotal').textContent=new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0}).format(Number(b.dataset.discountSubtotal||0));document.getElementById('invoiceDiscountMode').value='flat';document.getElementById('invoiceDiscountValue').value=Number(b.dataset.discountCurrent||0)||'';});
+
+  // v2.1 — Riwayat Pembayaran Pelanggan: fetch + render ringkas, menggantikan link ke /payments.
+  const historyModal=document.getElementById('paymentHistoryModal');
+  const historyLoading=document.getElementById('paymentHistoryLoading');
+  const historyList=document.getElementById('paymentHistoryList');
+  const monthNamesShort=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  const rupiah=v=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0}).format(Number(v||0));
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const methodLabel={cash:'Tunai',transfer:'Transfer',qris:'QRIS'};
+  const statusMeta={pending:['orange','bi-hourglass-split','Menunggu Approval'],confirmed:['green','bi-check2-circle','Lunas / Disetujui'],failed:['red','bi-x-circle','Ditolak']};
+  historyModal?.addEventListener('show.bs.modal',async event=>{
+    const b=event.relatedTarget;if(!b)return;
+    historyLoading.hidden=false;historyLoading.innerHTML='<i class="bi bi-hourglass-split"></i><span>Memuat riwayat pembayaran...</span>';
+    historyList.hidden=true;historyList.innerHTML='';
+    document.getElementById('paymentHistoryCustomer').textContent='-';
+    document.getElementById('paymentHistorySubtitle').textContent='-';
+    try{
+      const res=await fetch(`/invoices/${b.dataset.historyInvoiceId}/payment-history`,{headers:{Accept:'application/json'}});
+      const data=await res.json();
+      if(!res.ok||!data.ok)throw new Error(data.error||'Gagal memuat riwayat pembayaran.');
+      document.getElementById('paymentHistoryCustomer').textContent=data.customer.name;
+      document.getElementById('paymentHistorySubtitle').textContent=`${data.customer.code} · ${data.payments.length} transaksi tercatat`;
+      if(!data.payments.length){
+        historyLoading.innerHTML='<i class="bi bi-inbox"></i><span>Pelanggan ini belum pernah melakukan pembayaran.</span>';
+      }else{
+        historyList.innerHTML=data.payments.map(p=>{
+          const [cls,icon,label]=statusMeta[p.status]||['gray','bi-question-circle',p.status];
+          const when=p.paid_at?new Date(p.paid_at):null;
+          const dateStr=when?`${String(when.getDate()).padStart(2,'0')} ${monthNamesShort[when.getMonth()]} ${when.getFullYear()} · ${String(when.getHours()).padStart(2,'0')}:${String(when.getMinutes()).padStart(2,'0')}`:'-';
+          const who=p.collector_name||p.verifier_name?`<span class="cell-sub">${esc(p.collector_name?`Diterima: ${esc(p.collector_name)}`:'')}${p.collector_name&&p.verifier_name?' · ':''}${p.verifier_name?`Disetujui: ${esc(p.verifier_name)}`:''}</span>`:'';
+          const reason=p.status==='failed'&&p.rejection_reason?`<span class="cell-sub payment-history-reason">Alasan: ${esc(p.rejection_reason)}</span>`:'';
+          return `<div class="payment-history-row">
+            <div class="payment-history-row-main">
+              <span class="cell-main">${esc(p.invoice_number)} · ${monthNamesShort[(p.period_month||1)-1]} ${esc(p.period_year)}</span>
+              <span class="cell-sub">${dateStr} · ${methodLabel[p.method]||esc(p.method)}${p.reference?` · Ref ${esc(p.reference)}`:''}</span>
+              ${who}${reason}
+            </div>
+            <div class="payment-history-row-end">
+              <span class="cell-main money">${rupiah(p.amount)}</span>
+              <span class="status-badge ${cls}"><i class="bi ${icon}"></i> ${label}</span>
+            </div>
+          </div>`;
+        }).join('');
+        historyLoading.hidden=true;historyList.hidden=false;
+      }
+    }catch(err){
+      historyLoading.innerHTML=`<i class="bi bi-exclamation-triangle"></i><span>${esc(err.message||'Gagal memuat riwayat pembayaran.')}</span>`;
+    }
+  });
   refreshSelection();
 })();
 </script>

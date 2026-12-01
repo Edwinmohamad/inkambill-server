@@ -532,6 +532,21 @@ router.get('/:id/print',async(req,res)=>{
   res.render('invoices/print',{title:`Faktur ${rows[0].invoice_number}`,invoice:rows[0],payments,bank:bankRows[0]||null,branding});
 });
 
+// v2.1 — Riwayat Pembayaran Pelanggan (tombol "Riwayat Pembayaran" di popover Tindakan tagihan).
+// Sebelumnya tombol ini melempar ke /payments?q=<nomor faktur> -- hanya mencocokkan SATU faktur dan
+// membuka seluruh halaman Approval & Transaksi yang ramai (filter, antrean approval kas, dll), bukan
+// tampilan histori yang jelas. Endpoint ini mengembalikan SELURUH riwayat pembayaran pelanggan
+// (lintas semua fakturnya), dipakai oleh modal ringkas di views/invoices/index.ejs.
+router.get('/:id/payment-history',async(req,res)=>{
+  const [invRows]=await db.execute(`SELECT i.id,i.customer_id,i.invoice_number,i.period_month,i.period_year,c.name customer_name,c.customer_code FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.id=? LIMIT 1`,[req.params.id]);
+  if(!invRows.length)return res.status(404).json({ok:false,error:'Tagihan tidak ditemukan.'});
+  const invoice=invRows[0];
+  const [payments]=await db.execute(`SELECT p.id,p.amount,p.method,p.status,p.reference,p.paid_at,p.rejection_reason,i.invoice_number,i.period_month,i.period_year,u.name collector_name,v.name verifier_name
+    FROM payments p JOIN invoices i ON i.id=p.invoice_id LEFT JOIN users u ON u.id=COALESCE(p.collector_user_id,p.received_by) LEFT JOIN users v ON v.id=p.verified_by
+    WHERE i.customer_id=? ORDER BY p.paid_at DESC,p.id DESC LIMIT 200`,[invoice.customer_id]);
+  res.json({ok:true,customer:{name:invoice.customer_name,code:invoice.customer_code},invoice:{id:invoice.id,invoice_number:invoice.invoice_number,period_month:invoice.period_month,period_year:invoice.period_year},payments});
+});
+
 
 router.post('/:id/update-meta',async(req,res)=>{
   const invoiceDate=String(req.body.invoice_date||'').trim();
